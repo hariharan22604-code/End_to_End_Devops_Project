@@ -19,6 +19,11 @@ pipeline {
             defaultValue: 'http://127.0.0.1:9000',
             description: 'SonarQube URL reachable from the Jenkins agent.'
         )
+        string(
+            name: 'AWS_PROFILE',
+            defaultValue: 'devops-project',
+            description: 'AWS CLI profile name (leave blank on EC2 instance-profile runners).'
+        )
     }
 
     environment {
@@ -59,7 +64,11 @@ pipeline {
                     }
                     env.GIT_SHORT_SHA = shortSha
                     env.IMAGE_TAG = "1.0.0-${shortSha}-b${env.BUILD_NUMBER}"
-                    echo "Checked out commit ${env.GIT_SHORT_SHA}; immutable image tag = ${env.IMAGE_TAG}"
+                    def selectedProfile = params.containsKey('AWS_PROFILE') ? (params.AWS_PROFILE ?: '').trim() : 'devops-project'
+                    if (selectedProfile) {
+                        env.AWS_PROFILE = selectedProfile
+                    }
+                    echo "Checked out commit ${env.GIT_SHORT_SHA}; immutable image tag = ${env.IMAGE_TAG}; AWS profile = ${env.AWS_PROFILE ?: 'instance-profile/default'}"
                 }
             }
         }
