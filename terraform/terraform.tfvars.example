@@ -1,0 +1,13 @@
+aws_region         = "ap-south-1"
+project_name       = "nodejs-eks-cicd"
+environment        = "demo"
+cluster_name       = "nodejs-demo-eks"
+# Standard-support EKS versions (check current ap-south-1 availability before apply, e.g., 1.35 / 1.36 / 1.37)
+kubernetes_version = "REPLACE_WITH_CURRENT_SUPPORTED_EKS_VERSION"
+vpc_cidr           = "10.20.0.0/16"
+instance_types     = ["t3.medium"]
+desired_size       = 2
+min_size           = 2
+max_size           = 3
+ecr_repository_name = "nodejs-demo"
+cluster_endpoint_public_access_cidrs = ["REPLACE_WITH_YOUR_PUBLIC_IP/32"]

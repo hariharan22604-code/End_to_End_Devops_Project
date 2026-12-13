@@ -1,0 +1,13 @@
+.git
+.github
+node_modules
+npm-debug.log
+coverage
+terraform
+sonarqube
+helm
+README.md
+*.pem
+*.key
+.env
+.env.*
