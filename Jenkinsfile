@@ -29,8 +29,6 @@ pipeline {
         K8S_NAMESPACE      = 'demo'
         HELM_RELEASE       = 'nodejs-demo'
         HELM_CHART         = 'helm/nodejs-demo'
-        HELM_WIN_FALLBACK  = 'C:\\Users\\Hariharan R\\AppData\\Local\\Microsoft\\WinGet\\Packages\\Helm.Helm_Microsoft.Winget.Source_8wekyb3d8bbwe\\windows-amd64\\helm.exe'
-        DEPLOY_BRANCH_ONLY = 'main'
     }
 
     stages {
@@ -41,13 +39,26 @@ pipeline {
                     def shortSha = ''
                     if (isUnix()) {
                         shortSha = sh(script: 'git rev-parse --short=12 HEAD', returnStdout: true).trim()
+                        env.EPHEMERAL_DOCKER_CFG = "${env.WORKSPACE}/.tmp-docker-cfg-${env.BUILD_NUMBER}"
+                        env.EPHEMERAL_KUBECONFIG = "${env.WORKSPACE}/.tmp-kubeconfig-${env.BUILD_NUMBER}"
                     } else {
+                        def winToolDirs = [
+                            'C:\\Program Files\\nodejs',
+                            'C:\\Program Files\\Docker\\Docker\\resources\\bin',
+                            'C:\\Program Files\\Amazon\\AWSCLIV2',
+                            'C:\\Program Files\\Git\\cmd',
+                            'C:\\Windows\\System32\\WindowsPowerShell\\v1.0',
+                            'C:\\Users\\Hariharan R\\AppData\\Local\\Microsoft\\WinGet\\Packages\\Helm.Helm_Microsoft.Winget.Source_8wekyb3d8bbwe\\windows-amd64'
+                        ].findAll { dir -> fileExists(dir) }
+                        if (!winToolDirs.isEmpty()) {
+                            env.PATH = "${winToolDirs.join(';')};${env.PATH}"
+                        }
                         shortSha = bat(script: '@git rev-parse --short=12 HEAD', returnStdout: true).trim()
+                        env.EPHEMERAL_DOCKER_CFG = "${env.WORKSPACE}\\.tmp-docker-cfg-${env.BUILD_NUMBER}"
+                        env.EPHEMERAL_KUBECONFIG = "${env.WORKSPACE}\\.tmp-kubeconfig-${env.BUILD_NUMBER}"
                     }
                     env.GIT_SHORT_SHA = shortSha
                     env.IMAGE_TAG = "1.0.0-${shortSha}-b${env.BUILD_NUMBER}"
-                    env.EPHEMERAL_DOCKER_CFG = "${env.WORKSPACE}\\.tmp-docker-cfg-${env.BUILD_NUMBER}"
-                    env.EPHEMERAL_KUBECONFIG = "${env.WORKSPACE}\\.tmp-kubeconfig-${env.BUILD_NUMBER}"
                     echo "Checked out commit ${env.GIT_SHORT_SHA}; immutable image tag = ${env.IMAGE_TAG}"
                 }
             }
@@ -113,15 +124,14 @@ pipeline {
                                   -Dsonar.qualitygate.wait=true
                             '''
                         } else {
-                            powershell '''
-                                $ErrorActionPreference = 'Stop'
-                                docker run --rm --network sonarqube_sonar-network `
-                                  -e SONAR_HOST_URL="http://sonarqube:9000" `
-                                  -e "SONAR_TOKEN=$env:SONAR_TOKEN" `
-                                  -v "${env:WORKSPACE}:/usr/src" -w /usr/src `
-                                  sonarsource/sonar-scanner-cli:latest `
-                                  "-Dsonar.qualitygate.wait=true"
-                                if ($LASTEXITCODE -ne 0) { throw "SonarQube analysis or quality gate failed." }
+                            bat '''
+                                @echo off
+                                docker run --rm --network sonarqube_sonar-network ^
+                                  -e SONAR_HOST_URL=http://sonarqube:9000 ^
+                                  -e SONAR_TOKEN=%SONAR_TOKEN% ^
+                                  -v "%WORKSPACE%:/usr/src" -w /usr/src ^
+                                  sonarsource/sonar-scanner-cli:latest ^
+                                  -Dsonar.qualitygate.wait=true || exit /b 1
                             '''
                         }
                     }
@@ -170,26 +180,18 @@ pipeline {
                               docker login --username AWS --password-stdin "$ECR_REGISTRY"
                         '''
                     } else {
-                        powershell '''
-                            $ErrorActionPreference = 'Stop'
-                            $identity = aws sts get-caller-identity --output json 2>$null
-                            if ($LASTEXITCODE -ne 0 -or -not $identity) {
-                                throw "AWS authentication failed or SSO session expired. Provide valid short-lived AWS credentials or refresh SSO."
-                            }
-                            $accountId = ($identity | ConvertFrom-Json).Account
-                            $ecrRegistry = "$accountId.dkr.ecr.$env:AWS_DEFAULT_REGION.amazonaws.com"
-                            $ecrUri = "$ecrRegistry/$env:ECR_REPOSITORY"
-                            Set-Content -Path "ecr-image-uri.txt" -Value $ecrUri -NoNewline
-
-                            $ecrPw = aws ecr get-login-password --region $env:AWS_DEFAULT_REGION
-                            if ($LASTEXITCODE -ne 0 -or -not $ecrPw) {
-                                throw "Failed to retrieve ECR authorization token."
-                            }
-                            $authB64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("AWS:$($ecrPw.Trim())"))
-                            New-Item -ItemType Directory -Force -Path $env:EPHEMERAL_DOCKER_CFG | Out-Null
-                            $cfgJson = @{ auths = @{ $ecrRegistry = @{ auth = $authB64 } } } | ConvertTo-Json -Depth 4
-                            Set-Content -Path (Join-Path $env:EPHEMERAL_DOCKER_CFG "config.json") -Value $cfgJson -Encoding Ascii
-                            Write-Host "Authenticated ephemeral Docker config for $ecrRegistry"
+                        bat '''
+                            @echo off
+                            set "ACCOUNT_ID="
+                            for /f "usebackq delims=" %%i in (`aws sts get-caller-identity --query Account --output text 2^>nul`) do set "ACCOUNT_ID=%%i"
+                            if "%ACCOUNT_ID%"=="" (
+                              echo ERROR: AWS authentication failed or SSO session expired. Provide short-lived AWS credentials or refresh SSO.
+                              exit /b 1
+                            )
+                            set "ECR_REGISTRY=%ACCOUNT_ID%.dkr.ecr.%AWS_DEFAULT_REGION%.amazonaws.com"
+                            echo %ECR_REGISTRY%/%ECR_REPOSITORY%> ecr-image-uri.txt
+                            aws ecr get-login-password --region %AWS_DEFAULT_REGION% | node -e "const fs=require('fs'),p=require('path');let pw='';process.stdin.on('data',d=>pw+=d);process.stdin.on('end',()=>{pw=pw.trim();if(!pw)process.exit(1);const dir=process.env.EPHEMERAL_DOCKER_CFG;fs.mkdirSync(dir,{recursive:true});fs.writeFileSync(p.join(dir,'config.json'),JSON.stringify({auths:{[process.env.ECR_REGISTRY]:{auth:Buffer.from('AWS:'+pw).toString('base64')}}}));});" || exit /b 1
+                            echo Authenticated ephemeral Docker config for %ECR_REGISTRY%
                         '''
                     }
                     env.ECR_URI = readFile('ecr-image-uri.txt').trim()
@@ -218,19 +220,15 @@ pipeline {
                               --output table
                         '''
                     } else {
-                        powershell '''
-                            $ErrorActionPreference = 'Stop'
-                            $targetRef = "$($env:ECR_URI):$($env:IMAGE_TAG)"
-                            docker tag "$($env:ECR_REPOSITORY):$($env:IMAGE_TAG)" $targetRef
-                            if ($LASTEXITCODE -ne 0) { throw "docker tag failed" }
-                            docker --config $env:EPHEMERAL_DOCKER_CFG push $targetRef
-                            if ($LASTEXITCODE -ne 0) { throw "docker push to ECR failed" }
-                            aws ecr describe-images --region $env:AWS_DEFAULT_REGION `
-                              --repository-name $env:ECR_REPOSITORY `
-                              --image-ids "imageTag=$($env:IMAGE_TAG)" `
-                              --query "imageDetails[0].{Digest:imageDigest,Tags:imageTags,Status:imageStatus}" `
-                              --output table
-                            if ($LASTEXITCODE -ne 0) { throw "ECR image verification failed" }
+                        bat '''
+                            @echo off
+                            docker tag "%ECR_REPOSITORY%:%IMAGE_TAG%" "%ECR_URI%:%IMAGE_TAG%" || exit /b 1
+                            docker --config "%EPHEMERAL_DOCKER_CFG%" push "%ECR_URI%:%IMAGE_TAG%" || exit /b 1
+                            aws ecr describe-images --region %AWS_DEFAULT_REGION% ^
+                              --repository-name %ECR_REPOSITORY% ^
+                              --image-ids "imageTag=%IMAGE_TAG%" ^
+                              --query "imageDetails[0].{Digest:imageDigest,Tags:imageTags,Status:imageStatus}" ^
+                              --output table || exit /b 1
                         '''
                     }
                 }
@@ -264,31 +262,21 @@ pipeline {
                               --wait --timeout 5m
                         '''
                     } else {
-                        powershell '''
-                            $ErrorActionPreference = 'Stop'
-                            $helmExe = (Get-Command helm -ErrorAction SilentlyContinue).Source
-                            if (-not $helmExe -and (Test-Path $env:HELM_WIN_FALLBACK)) {
-                                $helmExe = $env:HELM_WIN_FALLBACK
-                            }
-                            if (-not $helmExe) { throw "helm executable not found on PATH or fallback location." }
+                        bat '''
+                            @echo off
+                            aws eks update-kubeconfig ^
+                              --region %AWS_DEFAULT_REGION% ^
+                              --name %EKS_CLUSTER_NAME% ^
+                              --kubeconfig "%EPHEMERAL_KUBECONFIG%" || exit /b 1
 
-                            aws eks update-kubeconfig `
-                              --region $env:AWS_DEFAULT_REGION `
-                              --name $env:EKS_CLUSTER_NAME `
-                              --kubeconfig $env:EPHEMERAL_KUBECONFIG
-                            if ($LASTEXITCODE -ne 0) { throw "aws eks update-kubeconfig failed" }
-
-                            & $helmExe lint $env:HELM_CHART
-                            if ($LASTEXITCODE -ne 0) { throw "helm lint failed" }
-
-                            & $helmExe upgrade --install $env:HELM_RELEASE $env:HELM_CHART `
-                              --kubeconfig $env:EPHEMERAL_KUBECONFIG `
-                              --namespace $env:K8S_NAMESPACE `
-                              --create-namespace `
-                              --set "image.repository=$($env:ECR_URI)" `
-                              --set "image.tag=$($env:IMAGE_TAG)" `
-                              --wait --timeout 5m
-                            if ($LASTEXITCODE -ne 0) { throw "helm upgrade --install failed" }
+                            helm lint "%HELM_CHART%" || exit /b 1
+                            helm upgrade --install "%HELM_RELEASE%" "%HELM_CHART%" ^
+                              --kubeconfig "%EPHEMERAL_KUBECONFIG%" ^
+                              --namespace "%K8S_NAMESPACE%" ^
+                              --create-namespace ^
+                              --set "image.repository=%ECR_URI%" ^
+                              --set "image.tag=%IMAGE_TAG%" ^
+                              --wait --timeout 5m || exit /b 1
                         '''
                     }
                 }
@@ -315,23 +303,20 @@ pipeline {
                             curl --fail --retry 6 --retry-delay 5 "http://${ALB_HOST}/version"
                         '''
                     } else {
-                        powershell '''
-                            $ErrorActionPreference = 'Stop'
-                            kubectl --kubeconfig $env:EPHEMERAL_KUBECONFIG rollout status "deployment/$($env:HELM_RELEASE)" `
-                              -n $env:K8S_NAMESPACE --timeout=300s
-                            if ($LASTEXITCODE -ne 0) { throw "Kubernetes rollout failed" }
+                        bat '''
+                            @echo off
+                            kubectl --kubeconfig "%EPHEMERAL_KUBECONFIG%" rollout status "deployment/%HELM_RELEASE%" ^
+                              -n "%K8S_NAMESPACE%" --timeout=300s || exit /b 1
+                            kubectl --kubeconfig "%EPHEMERAL_KUBECONFIG%" get deployment,pods,svc,ingress -n "%K8S_NAMESPACE%" -o wide || exit /b 1
 
-                            kubectl --kubeconfig $env:EPHEMERAL_KUBECONFIG get deployment,pods,svc,ingress -n $env:K8S_NAMESPACE -o wide
-                            $albHost = (kubectl --kubeconfig $env:EPHEMERAL_KUBECONFIG get ingress $env:HELM_RELEASE -n $env:K8S_NAMESPACE -o jsonpath='{.status.loadBalancer.ingress[0].hostname}').Trim()
-                            if (-not $albHost) { throw "ALB Ingress hostname is empty" }
+                            set "ALB_HOST="
+                            for /f "usebackq delims=" %%i in (`kubectl --kubeconfig "%EPHEMERAL_KUBECONFIG%" get ingress "%HELM_RELEASE%" -n "%K8S_NAMESPACE%" "-o=jsonpath={.status.loadBalancer.ingress[0].hostname}"`) do set "ALB_HOST=%%i"
+                            if "%ALB_HOST%"=="" (
+                              echo ERROR: ALB Ingress hostname is empty
+                              exit /b 1
+                            )
 
-                            $health = Invoke-RestMethod -Uri "http://$albHost/health" -TimeoutSec 15
-                            $ver = Invoke-RestMethod -Uri "http://$albHost/version" -TimeoutSec 15
-                            Write-Host "ALB Health: $($health | ConvertTo-Json -Compress)"
-                            Write-Host "ALB Version: $($ver | ConvertTo-Json -Compress)"
-                            if ($ver.version -ne $env:IMAGE_TAG) {
-                                throw "Expected deployed version $($env:IMAGE_TAG), got $($ver.version)"
-                            }
+                            node -e "async function main(){const h=process.env.ALB_HOST,t=process.env.IMAGE_TAG;for(const ep of ['/health','/version']){const r=await fetch('http://'+h+ep);if(!r.ok)throw new Error(ep+' HTTP '+r.status);const b=await r.json();console.log(ep,JSON.stringify(b));if(ep==='/version'&&b.version!==t)throw new Error('Expected '+t+', got '+b.version);}}main().catch(e=>{console.error(e);process.exit(1);});" || exit /b 1
                         '''
                     }
                 }
@@ -348,17 +333,14 @@ pipeline {
     post {
         always {
             script {
-                if (!isUnix()) {
-                    powershell '''
-                        if ($env:EPHEMERAL_DOCKER_CFG -and (Test-Path $env:EPHEMERAL_DOCKER_CFG)) {
-                            Remove-Item -Recurse -Force $env:EPHEMERAL_DOCKER_CFG
-                        }
-                        if ($env:EPHEMERAL_KUBECONFIG -and (Test-Path $env:EPHEMERAL_KUBECONFIG)) {
-                            Remove-Item -Force $env:EPHEMERAL_KUBECONFIG
-                        }
-                    '''
-                } else {
+                if (isUnix()) {
                     sh 'rm -rf "$EPHEMERAL_DOCKER_CFG" "$EPHEMERAL_KUBECONFIG" || true'
+                } else {
+                    bat '''
+                        @echo off
+                        if defined EPHEMERAL_DOCKER_CFG if exist "%EPHEMERAL_DOCKER_CFG%" rmdir /s /q "%EPHEMERAL_DOCKER_CFG%"
+                        if defined EPHEMERAL_KUBECONFIG if exist "%EPHEMERAL_KUBECONFIG%" del /f /q "%EPHEMERAL_KUBECONFIG%"
+                    '''
                 }
             }
             archiveArtifacts artifacts: 'ecr-image-uri.txt', allowEmptyArchive: true
