@@ -95,11 +95,16 @@ pipeline {
                         sh '''#!/usr/bin/env bash
                             set -euo pipefail
                             npm test
+                            test -s coverage/lcov.info
                         '''
                     } else {
                         bat '''
                             @echo off
                             call npm test || exit /b 1
+                            if not exist "coverage\\lcov.info" (
+                              echo ERROR: coverage\\lcov.info was not generated.
+                              exit /b 1
+                            )
                         '''
                     }
                 }

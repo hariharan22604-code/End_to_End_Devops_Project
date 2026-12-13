@@ -6,8 +6,8 @@
   "main": "app/server.js",
   "scripts": {
     "start": "node app/server.js",
-    "test": "node --test",
-    "lint": "node --check app/server.js && node --check app/app.js && node --check app/app.test.js"
+    "test": "node scripts/test-coverage.js",
+    "lint": "node --check app/server.js && node --check app/app.js && node --check app/app.test.js && node --check scripts/test-coverage.js"
   },
   "engines": {
     "node": ">=20"
