@@ -1,0 +1,240 @@
+# Private, resource-tuned kube-prometheus-stack values for EKS (nodejs-demo-eks, 2x t3.medium).
+# Storage: emptyDir (Option A - zero EBS volumes or extra AWS resources).
+# Access: ClusterIP only (no public Ingress or LoadBalancer).
+
+defaultRules:
+  create: true
+  rules:
+    # AWS EKS manages control-plane components outside worker node reachability.
+    etcd: false
+    kubeControllerManager: false
+    kubeScheduler: false
+    kubeProxy: false
+
+kubeControllerManager:
+  enabled: false
+
+kubeScheduler:
+  enabled: false
+
+kubeEtcd:
+  enabled: false
+
+kubeProxy:
+  enabled: false
+
+alertmanager:
+  enabled: true
+  ingress:
+    enabled: false
+  service:
+    type: ClusterIP
+  alertmanagerSpec:
+    retention: 120h
+    resources:
+      requests:
+        cpu: 25m
+        memory: 64Mi
+      limits:
+        cpu: 100m
+        memory: 128Mi
+    storage:
+      emptyDir:
+        sizeLimit: 256Mi
+
+grafana:
+  enabled: true
+  ingress:
+    enabled: false
+  service:
+    type: ClusterIP
+  persistence:
+    enabled: false
+  resources:
+    requests:
+      cpu: 75m
+      memory: 150Mi
+    limits:
+      cpu: 250m
+      memory: 384Mi
+  sidecar:
+    dashboards:
+      enabled: true
+      label: grafana_dashboard
+      labelValue: "1"
+      searchNamespace: ALL
+      folderAnnotation: grafana_folder
+      provider:
+        foldersFromFilesStructure: true
+    datasources:
+      enabled: true
+      defaultDatasourceEnabled: true
+      isDefaultDatasource: true
+
+kube-state-metrics:
+  resources:
+    requests:
+      cpu: 25m
+      memory: 64Mi
+    limits:
+      cpu: 100m
+      memory: 128Mi
+
+prometheus-node-exporter:
+  resources:
+    requests:
+      cpu: 25m
+      memory: 32Mi
+    limits:
+      cpu: 100m
+      memory: 64Mi
+
+prometheusOperator:
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      cpu: 200m
+      memory: 256Mi
+  admissionWebhooks:
+    patch:
+      resources:
+        requests:
+          cpu: 20m
+          memory: 32Mi
+        limits:
+          cpu: 100m
+          memory: 64Mi
+
+prometheus:
+  enabled: true
+  ingress:
+    enabled: false
+  service:
+    type: ClusterIP
+  prometheusSpec:
+    retention: 7d
+    retentionSize: 2GB
+    scrapeInterval: 30s
+    evaluationInterval: 30s
+    # Discover ServiceMonitors, PodMonitors, and PrometheusRules across all namespaces
+    # regardless of release label (needed for blackbox-exporter & demo workloads).
+    serviceMonitorSelectorNilUsesHelmValues: false
+    podMonitorSelectorNilUsesHelmValues: false
+    ruleSelectorNilUsesHelmValues: false
+    probeSelectorNilUsesHelmValues: false
+    storageSpec:
+      emptyDir:
+        sizeLimit: 3Gi
+    resources:
+      requests:
+        cpu: 150m
+        memory: 400Mi
+      limits:
+        cpu: 500m
+        memory: 1024Mi
+
+additionalPrometheusRulesMap:
+  eks-and-nodejs-demo-rules:
+    groups:
+      - name: eks-nodes.rules
+        rules:
+          - alert: EksNodeNotReady
+            expr: kube_node_status_condition{condition="Ready",status="true"} == 0
+            for: 2m
+            labels:
+              severity: critical
+            annotations:
+              summary: "EKS node {{ $labels.node }} is NotReady"
+              description: "Node {{ $labels.node }} Ready condition has been false/unknown for more than 2 minutes."
+
+          - alert: EksNodeHighCPU
+            expr: (1 - avg by (instance) (rate(node_cpu_seconds_total{mode="idle"}[5m]))) * 100 > 85
+            for: 10m
+            labels:
+              severity: warning
+            annotations:
+              summary: "High CPU usage on node {{ $labels.instance }}"
+              description: "Node {{ $labels.instance }} CPU usage is above 85% (current: {{ printf \"%.1f\" $value }}%)."
+
+          - alert: EksNodeHighMemory
+            expr: (1 - (node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)) * 100 > 85
+            for: 10m
+            labels:
+              severity: warning
+            annotations:
+              summary: "High memory usage on node {{ $labels.instance }}"
+              description: "Node {{ $labels.instance }} memory utilization is above 85% (current: {{ printf \"%.1f\" $value }}%)."
+
+      - name: kubernetes-workloads.rules
+        rules:
+          - alert: KubernetesPodCrashLooping
+            expr: max_over_time(kube_pod_container_status_waiting_reason{reason="CrashLoopBackOff"}[5m]) == 1
+            for: 2m
+            labels:
+              severity: critical
+            annotations:
+              summary: "Pod {{ $labels.namespace }}/{{ $labels.pod }} is CrashLoopBackOff"
+              description: "Container {{ $labels.container }} in {{ $labels.namespace }}/{{ $labels.pod }} is crash looping."
+
+          - alert: KubernetesPodContainerRestarted
+            expr: increase(kube_pod_container_status_restarts_total{namespace=~"demo|monitoring"}[15m]) > 0
+            for: 1m
+            labels:
+              severity: warning
+            annotations:
+              summary: "Container restarted in {{ $labels.namespace }}/{{ $labels.pod }}"
+              description: "Container {{ $labels.container }} in {{ $labels.namespace }}/{{ $labels.pod }} restarted {{ printf \"%.0f\" $value }} time(s) in the last 15 minutes."
+
+          - alert: NodejsDemoDeploymentReplicasMismatch
+            expr: kube_deployment_status_replicas_available{namespace="demo",deployment="nodejs-demo"} < kube_deployment_spec_replicas{namespace="demo",deployment="nodejs-demo"}
+            for: 2m
+            labels:
+              severity: warning
+            annotations:
+              summary: "nodejs-demo deployment has fewer available replicas than desired"
+              description: "Deployment demo/nodejs-demo has {{ $value }} available replicas, below spec."
+
+          - alert: NodejsDemoDeploymentUnavailable
+            expr: kube_deployment_status_replicas_available{namespace="demo",deployment="nodejs-demo"} == 0
+            for: 1m
+            labels:
+              severity: critical
+            annotations:
+              summary: "nodejs-demo deployment has 0 available replicas"
+              description: "All replicas of demo/nodejs-demo have been unavailable for more than 1 minute."
+
+          - alert: NodejsDemoHighMemoryUsage
+            expr: |
+              (
+                sum by (pod) (container_memory_working_set_bytes{namespace="demo",container="nodejs-demo"})
+                /
+                sum by (pod) (kube_pod_container_resource_limits{namespace="demo",container="nodejs-demo",resource="memory"})
+              ) * 100 > 80
+            for: 5m
+            labels:
+              severity: warning
+            annotations:
+              summary: "High memory usage in {{ $labels.pod }}"
+              description: "Pod demo/{{ $labels.pod }} memory working set is above 80% of its configured limit."
+
+      - name: nodejs-demo-http-health.rules
+        rules:
+          - alert: NodejsDemoEndpointDown
+            expr: probe_success{instance=~".*nodejs-demo\\.demo\\.svc\\.cluster\\.local:3000/(health|ready)"} == 0
+            for: 1m
+            labels:
+              severity: critical
+            annotations:
+              summary: "Application health probe failed ({{ $labels.instance }})"
+              description: "Blackbox HTTP probe to {{ $labels.instance }} failed for more than 1 minute."
+
+          - alert: NodejsDemoHighProbeLatency
+            expr: probe_duration_seconds{instance=~".*nodejs-demo\\.demo\\.svc\\.cluster\\.local:3000/(health|ready)"} > 1
+            for: 3m
+            labels:
+              severity: warning
+            annotations:
+              summary: "High HTTP latency on {{ $labels.instance }}"
+              description: "Blackbox HTTP probe latency exceeded 1s (current: {{ printf \"%.3f\" $value }}s)."

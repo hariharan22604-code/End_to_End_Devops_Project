@@ -1,0 +1,48 @@
+# Private internal HTTP Blackbox Exporter for nodejs-demo /health and /ready endpoints.
+# Service remains ClusterIP; no external exposure.
+
+service:
+  type: ClusterIP
+  port: 9115
+
+config:
+  modules:
+    http_2xx:
+      prober: http
+      timeout: 5s
+      http:
+        valid_http_versions:
+          - HTTP/1.1
+          - HTTP/2.0
+        preferred_ip_protocol: ip4
+        follow_redirects: true
+
+resources:
+  requests:
+    cpu: 20m
+    memory: 32Mi
+  limits:
+    cpu: 100m
+    memory: 64Mi
+
+serviceMonitor:
+  enabled: true
+  defaults:
+    interval: 30s
+    scrapeTimeout: 10s
+    module: http_2xx
+  selfMonitor:
+    enabled: true
+    interval: 30s
+    scrapeTimeout: 10s
+  targets:
+    - name: nodejs-demo-health
+      url: http://nodejs-demo.demo.svc.cluster.local:3000/health
+      labels:
+        app: nodejs-demo
+        endpoint: health
+    - name: nodejs-demo-ready
+      url: http://nodejs-demo.demo.svc.cluster.local:3000/ready
+      labels:
+        app: nodejs-demo
+        endpoint: ready
